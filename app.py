@@ -94,3 +94,59 @@ if comparison is None:
                     else:
                         url, api_key = config("MAKE_WEBHOOK_URL"), config("MAKE_WEBHOOK_KEY")
                         stage = "volání webhooku"
+                        with st.spinner(f"Čekám na Make pro výsledek {'AB'[i]}…"):
+                            result = run(url, api_key, key, prompt)
+                    result["seconds"] = time.monotonic() - start
+                    results.append(result)
+                except DemoError as exc:
+                    results.append({"error": f"{stage}: {exc}"})
+                    break
+                except Exception as exc:
+                    # Do not expose a URL, credentials or prompt through exception details.
+                    results.append({"error": f"{stage}: neočekávaná chyba ({type(exc).__name__})."})
+                    break
+            comparison = (sample, reveal, results)
+            st.session_state["comparison"] = comparison
+
+if comparison is not None:
+    st.button("Nové porovnání", on_click=reset_comparison)
+    mock, initially_reveal, results = comparison
+    st.caption("Simulovaná čísla, bez API volání." if mock else
+               "Měřeno přes Make/API. Výsledek neukazuje spotřebu v ChatGPT Work ani v Claude Chatu.")
+    show = st.checkbox("Odhalit modely a tokeny", value=initially_reveal)
+    prices = [
+        estimated_usd(r) if show and not mock and "error" not in r else None
+        for r in results
+    ]
+    for i, col in enumerate(st.columns(2)):
+        with col:
+            st.subheader(f"Výsledek {'AB'[i]}")
+            if i >= len(results):
+                st.info("Nespouštěno po chybě předchozího běhu.")
+                continue
+            r = results[i]
+            if "error" in r:
+                st.error(r["error"])
+                continue
+            st.text(r["text"] or "(Model nevrátil text.)")
+            if show:
+                st.write(r["model"])
+                for c,k,label in zip(st.columns(3),("input","output","total"),("Vstup","Výstup","Celkem")):
+                    c.metric(label, str(r[k]))
+                if not mock:
+                    price = prices[i]
+                    if price is not None:
+                        st.metric("Odhad ceny API", format_usd(price))
+                    else:
+                        st.caption("Pro vrácený model nebo údaje o tokenech nelze cenu odhadnout.")
+                    st.caption(f"Odezva přes Make: {r['seconds']:.1f} s")
+                if r["cache_read"] is not None or r["cache_write"] is not None:
+                    st.caption(f"Cache (již ve vstupu): čtení {r['cache_read'] if r['cache_read'] is not None else 'neuvedeno'}, zápis {r['cache_write'] if r['cache_write'] is not None else 'neuvedeno'}")
+    if show and not mock and any(p is not None for p in prices):
+        if len(prices) == 2 and all(p is not None for p in prices):
+            st.metric("Odhad za obě volání", format_usd(sum(prices)))
+        st.caption(
+            "Odhad podle veřejného ceníku API (Standard, 9. 12. 2026), "
+            "bez firemních slev a nákladů Make. Čtení z cache se počítá zvlášť. "
+            "Zápis do cache u GPT Make nepředává; u Claude je případný zápis oceněn sazbou na 5 minut."
+        )
