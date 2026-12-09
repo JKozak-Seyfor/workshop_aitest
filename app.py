@@ -1,7 +1,43 @@
 import os
 import time
+import re
+from decimal import Decimal
 import streamlit as st
 from token_demo import DemoError, MODELS, MAX_PROMPT, normalize, run
+
+# Public API Standard rates, USD / 1 million tokens, 2026-12-09.
+# OpenAI short-context rates: https://developers.openai.com/api/docs/pricing
+# Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+# Tuple: ordinary input, output, cache read, Claude 5-minute cache write.
+RATES = {
+    "gpt-6.2-sol": ("2", "10", "0.10", None),
+    "gpt-6.2-astra": ("8", "40", "0.40", None),
+    "claude-sonnet-5-5": ("2", "10", "0.10", "2.50"),
+    "claude-opus-5-5": ("4", "20", "0.20", "5"),
+}
+
+def estimated_usd(result):
+    model = result.get("model", "")
+    base = re.sub(r"-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$", "", model)
+    rates = RATES.get(base)
+    if rates is None:
+        return None
+    ordinary, output, read = map(Decimal, rates[:3])
+    cached, written = result.get("cache_read") or 0, result.get("cache_write") or 0
+    inp = result["input"] - cached - written
+    if inp < 0 or (written and rates[3] is None):
+        return None
+    # Current Make export does not forward GPT cache-write usage. For GPT the
+    # estimate assumes no extra cache-write charge, noted explicitly in the UI.
+    cost = inp * ordinary + result["output"] * output + cached * read
+    if written:
+        cost += written * Decimal(rates[3])
+    return cost / 1_000_000
+
+def format_usd(amount):
+    if 0 < amount < Decimal("0.000001"):
+        return "< 0,000001 USD"
+    return f"{amount:.6f}".replace(".", ",") + " USD"
 
 st.set_page_config(page_title="Dva modely, stejný prompt", layout="wide")
 st.title("Dva modely, stejný prompt")
@@ -58,26 +94,3 @@ if "comparison" in st.session_state:
     if st.button("Nové porovnání"):
         del st.session_state.comparison
         st.rerun()
-    mock, initially_reveal, results = st.session_state.comparison
-    st.caption("Simulovaná čísla, bez API volání." if mock else
-               "Měřeno přes Make/API. Výsledek neukazuje spotřebu v ChatGPT Work ani v Claude Chatu.")
-    show = st.checkbox("Odhalit modely a tokeny", value=initially_reveal)
-    for i, col in enumerate(st.columns(2)):
-        with col:
-            st.subheader(f"Výsledek {'AB'[i]}")
-            if i >= len(results):
-                st.info("Nespouštěno po chybě předchozího běhu.")
-                continue
-            r = results[i]
-            if "error" in r:
-                st.error(r["error"])
-                continue
-            st.text(r["text"] or "(Model nevrátil text.)")
-            if show:
-                st.write(r["model"])
-                for c,k,label in zip(st.columns(3),("input","output","total"),("Vstup","Výstup","Celkem")):
-                    c.metric(label, str(r[k]))
-                if not mock:
-                    st.caption(f"Odezva přes Make: {r['seconds']:.1f} s")
-                if r["cache_read"] is not None or r["cache_write"] is not None:
-                    st.caption(f"Cache (již ve vstupu): čtení {r['cache_read'] if r['cache_read'] is not None else 'neuvedeno'}, zápis {r['cache_write'] if r['cache_write'] is not None else 'neuvedeno'}")
