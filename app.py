@@ -42,55 +42,55 @@ def format_usd(amount):
 st.set_page_config(page_title="Dva modely, stejný prompt", layout="wide")
 st.title("Dva modely, stejný prompt")
 st.caption("Workshop Content týmu. Používej jen fiktivní nebo schválené podklady.")
+st.caption("Verze: USD + diagnostika webhooku")
+
 def config(key):
-    if key in os.environ:
-        return os.environ[key]
     try:
-        return str(st.secrets.get(key, ""))
+        value = os.environ.get(key)
+        if value is None:
+            value = st.secrets.get(key)
     except FileNotFoundError:
-        return ""
+        value = None
+    except Exception as exc:
+        raise DemoError(f"Nelze načíst Streamlit Secrets ({type(exc).__name__}). Zkontroluj formát TOML.") from None
+    if not isinstance(value, str) or not value.strip():
+        raise DemoError(f"Ve Streamlit Secrets chybí vyplněné {key}.")
+    return value.strip()
 
-submit = False
-if "comparison" not in st.session_state:
-    sample = st.toggle("Ukázkový režim bez Make", value=True)
-    with st.form("compare"):
-        prompt = st.text_area("Prompt pro oba modely", height=200, max_chars=MAX_PROMPT)
-        a, b = st.columns(2)
-        keys = list(MODELS)
-        with a:
-            first = st.selectbox("Model A", keys, index=2, format_func=lambda k: MODELS[k][1])
-        with b:
-            second = st.selectbox("Model B", keys, index=3, format_func=lambda k: MODELS[k][1])
-        reveal = st.checkbox("Ukázat názvy modelů a čísla ihned", value=False)
-        submit = st.form_submit_button("Spustit porovnání")
-
-if submit:
+def reset_comparison():
     st.session_state.pop("comparison", None)
-    if not prompt.strip() or first == second:
-        st.warning("Vlož prompt a vyber dva různé modely.")
-    else:
-        results = []
-        for i, key in enumerate((first, second)):
-            provider, name = MODELS[key]
-            start = time.monotonic()
-            try:
-                with st.spinner(f"Čekám na výsledek {'AB'[i]}…"):
+
+comparison = st.session_state.get("comparison")
+if comparison is None:
+    form_area = st.empty()
+    with form_area.container():
+        sample = st.toggle("Ukázkový režim bez Make", value=True)
+        with st.form("compare"):
+            prompt = st.text_area("Prompt pro oba modely", height=200, max_chars=MAX_PROMPT)
+            a, b = st.columns(2)
+            keys = list(MODELS)
+            with a:
+                first = st.selectbox("Model A", keys, index=2, format_func=lambda k: MODELS[k][1])
+            with b:
+                second = st.selectbox("Model B", keys, index=3, format_func=lambda k: MODELS[k][1])
+            reveal = st.checkbox("Ukázat názvy modelů a čísla ihned", value=False)
+            submit = st.form_submit_button("Spustit porovnání")
+
+    if submit:
+        if not prompt.strip() or first == second:
+            st.warning("Vlož prompt a vyber dva různé modely.")
+        else:
+            form_area.empty()
+            results = []
+            for i, key in enumerate((first, second)):
+                provider, name = MODELS[key]
+                start = time.monotonic()
+                stage = "příprava ukázky" if sample else "načítání Streamlit Secrets"
+                try:
                     if sample:
-                        result = normalize({"provider":provider, "model": name,
-                            "text": "Ilustrační odpověď. Model nebyl spuštěn.",
+                        result = normalize({"provider":provider, "model":name,
+                            "text":"Ilustrační odpověď. Model nebyl spuštěn.",
                             "usage":{"input_tokens":210 + i*11,"output_tokens":130 + i*17}}, key)
                     else:
-                        result = run(config("MAKE_WEBHOOK_URL"),config("MAKE_WEBHOOK_KEY"),key,prompt)
-                result["seconds"] = time.monotonic() - start
-                results.append(result)
-            except DemoError as e:
-                results.append({"error": str(e)})
-                # A transport error may leave the first run active. Do not send a second request.
-                break
-        st.session_state.comparison = (sample, reveal, results)
-        st.rerun()
-
-if "comparison" in st.session_state:
-    if st.button("Nové porovnání"):
-        del st.session_state.comparison
-        st.rerun()
+                        url, api_key = config("MAKE_WEBHOOK_URL"), config("MAKE_WEBHOOK_KEY")
+                        stage = "volání webhooku"
